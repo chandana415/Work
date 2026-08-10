@@ -2,6 +2,7 @@ from time import perf_counter
 
 from recovery_workspace.app import (
     active_scenario_path,
+    resolve_tab_investigation_inputs,
     confidence_breakdown_rows,
     deterministic_mode_message,
     developer_diagnostics_payload,
@@ -56,6 +57,47 @@ def test_load_scenario_entries_adds_display_names():
     assert len(entries) == 5
     assert all(entry["name"] for entry in entries)
     assert all(entry["path"].exists() for entry in entries)
+
+
+def test_tab_inputs_use_demo_only_when_no_upload_present():
+    entry = load_scenario_entries()[0]
+
+    demo_path, uploaded = resolve_tab_investigation_inputs(entry, None)
+
+    assert demo_path == entry["path"]
+    assert uploaded is None
+
+
+def test_tab_inputs_keep_upload_isolated_from_demo_selection():
+    entry = load_scenario_entries()[0]
+    uploaded_scenario = object()
+
+    demo_path, uploaded = resolve_tab_investigation_inputs(entry, uploaded_scenario)
+
+    assert demo_path == entry["path"]
+    assert uploaded is uploaded_scenario
+
+
+def test_tab_inputs_demo_change_does_not_clear_uploaded_source():
+    entries = load_scenario_entries()
+    first_demo = entries[0]
+    second_demo = entries[1]
+    uploaded_scenario = object()
+
+    _, uploaded_before = resolve_tab_investigation_inputs(first_demo, uploaded_scenario)
+    _, uploaded_after = resolve_tab_investigation_inputs(second_demo, uploaded_scenario)
+
+    assert uploaded_before is uploaded_scenario
+    assert uploaded_after is uploaded_scenario
+
+
+def test_tab_inputs_upload_removal_keeps_demo_source():
+    entry = load_scenario_entries()[0]
+
+    demo_path_with_no_upload, uploaded = resolve_tab_investigation_inputs(entry, None)
+
+    assert demo_path_with_no_upload == entry["path"]
+    assert uploaded is None
 
 
 def test_simulated_mode_never_calls_openai(monkeypatch):

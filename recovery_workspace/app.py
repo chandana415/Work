@@ -394,7 +394,7 @@ def developer_diagnostics_payload(
     *,
     enabled: bool,
     scenario,
-    selected_entry: dict,
+    selected_entry: Optional[dict],
     scenario_path: Optional[str],
     timings: dict[str, float],
     timeline,
@@ -521,173 +521,50 @@ def build_uploaded_scenario(filenames: list[str], logs: list[LogEntry]) -> Scena
     )
 
 
-def main() -> None:
-    st.set_page_config(page_title="Recovery Investigation Workspace", layout="wide")
-    st.markdown(incident_summary_styles(), unsafe_allow_html=True)
+def resolve_tab_investigation_inputs(
+    demo_selected_scenario: Optional[dict],
+    uploaded_scenario: Optional[Scenario],
+) -> tuple[Optional[Path], Optional[Scenario]]:
+    """Return tab-isolated inputs for demo and upload investigations."""
+    demo_path = demo_selected_scenario["path"] if demo_selected_scenario is not None else None
+    return demo_path, uploaded_scenario
 
-    scenario_entries = load_scenario_entries()
-    default_job_id = next(
-        (entry["job_id"] for entry in scenario_entries if entry.get("status") == "active"),
-        scenario_entries[0]["job_id"],
-    )
-    if "searched_job_id" not in st.session_state:
-        st.session_state["searched_job_id"] = default_job_id
 
-    # Initialize tab tracking in session state
-    if "active_tab" not in st.session_state:
-        st.session_state["active_tab"] = "demo"  # "demo" or "upload"
-    if "uploaded_scenario" not in st.session_state:
-        st.session_state["uploaded_scenario"] = None
-    if "uploaded_scenario_name" not in st.session_state:
-        st.session_state["uploaded_scenario_name"] = ""
-
-    # Tabs update state when interacted with
-    tab_demo, tab_upload = st.tabs(["Demo Scenario", "Upload Your Logs"])
-
-    scenario = None
-    scenario_path = None
-    upload_error = None
-
-    with tab_demo:
-        # User is on demo tab — mark it as active
-        st.session_state["active_tab"] = "demo"
-        # Clear any previously uploaded scenario when visiting demo tab
-        st.session_state["uploaded_scenario"] = None
-
-        st.subheader("Find Recovery Job")
-        st.session_state["searched_job_id"] = st.text_input(
-            "Job ID",
-            value=st.session_state["searched_job_id"],
-            placeholder="search for job id or name",
-        ).strip()
-
-        selected_entry = find_job_entry(scenario_entries, st.session_state["searched_job_id"])
-        if selected_entry is None:
-            st.error("No recovery job found for that Job ID.")
-        else:
-            scenario_path = selected_entry["path"]
-
-    with tab_upload:
-        # User is on upload tab — mark it as active and clear demo
-        st.session_state["active_tab"] = "upload"
-        scenario_path = None  # Force clear demo scenario on this tab
-
-        st.warning(
-            "⚠️ **Do not upload confidential production logs, credentials, access tokens, personal data, or customer-identifying information.** "
-            "This public prototype is intended for sanitized test data only."
-        )
-
-        uploaded_files = st.file_uploader(
-            "Upload your logs (.log, .txt, .json)",
-            type=["log", "txt", "json"],
-            accept_multiple_files=True,
-            key="log_uploader",
-        )
-
-        if uploaded_files:
-            # Process all files
-            merged_logs, file_results = process_multiple_uploads(uploaded_files)
-
-            # Show per-file summary
-            with st.expander("📋 File Processing Summary", expanded=True):
-                for filename, result in file_results.items():
-                    st.markdown(f"- {filename}: {result}")
-
-            # Check if any files succeeded
-            if not merged_logs:
-                st.error("❌ No events could be extracted from any uploaded file.")
-                upload_error = "All files failed to parse"
-                st.session_state["uploaded_scenario"] = None
-            else:
-                # Build synthetic scenario from merged logs
-                filenames = list(file_results.keys())
-                scenario = build_uploaded_scenario(filenames, merged_logs)
-                st.session_state["uploaded_scenario"] = scenario
-                st.session_state["uploaded_scenario_name"] = f"{len(filenames)} file(s)"
-
-                # Show success with file count
-                total_events = len(merged_logs)
-                successful_files = sum(
-                    1 for r in file_results.values() if r.startswith("✅")
-                )
-                st.success(
-                    f"✅ Loaded {total_events} total events from {successful_files} file(s)"
-                )
-        else:
-            # No files uploaded, check if we have a saved upload from session state
-            if st.session_state["uploaded_scenario"] is not None:
-                scenario = st.session_state["uploaded_scenario"]
-                st.info(f"ℹ️ Using previously uploaded: {st.session_state['uploaded_scenario_name']}")
-            else:
-                st.info("📤 Select files to upload to begin investigation.")
-
-    # Route to the correct scenario based on which tab is active
-    if st.session_state["active_tab"] == "upload":
-        # Use uploaded scenario
-        scenario = st.session_state.get("uploaded_scenario")
-        scenario_path = None
-    else:
-        # Use demo scenario
-        scenario = None
-        # scenario_path already set by demo tab logic above
-
-    # If no scenario selected in either tab, show error and return
-    if scenario_path is None and scenario is None:
-        if upload_error:
-            # Already showed error in upload tab
-            pass
-        else:
-            st.info("Select a demo job or upload logs to begin investigation.")
-        return
-
-    # Load or use the uploaded scenario
+def build_investigation_state(
+    *,
+    scenario_path: Optional[Path],
+    scenario: Optional[Scenario],
+    analysis_mode: str,
+    should_generate_live: bool,
+):
     if scenario_path is not None:
         scenario, timeline, context, processing_timings = load_processed_scenario(scenario_path)
     else:
-        # For uploaded scenario, build timeline and context
-        try:
-            timings = {}
-            checkpoint = perf_counter()
-            events = normalize_events(scenario.logs)
-            timings["normalize_events"] = perf_counter() - checkpoint
+        if scenario is None:
+            raise ValueError("scenario is required when scenario_path is not provided")
+        timings = {}
+        checkpoint = perf_counter()
+        events = normalize_events(scenario.logs)
+        timings["normalize_events"] = perf_counter() - checkpoint
 
-            checkpoint = perf_counter()
-            timeline = build_timeline(events)
-            timings["build_timeline"] = perf_counter() - checkpoint
+        checkpoint = perf_counter()
+        timeline = build_timeline(events)
+        timings["build_timeline"] = perf_counter() - checkpoint
 
-            checkpoint = perf_counter()
-            context = build_investigation_context(
-                customer=scenario.customer,
-                job_id=scenario.job_id,
-                outcome=scenario.expected_outcome,
-                expected_failure_signature=scenario.expected_failure_signature,
-                timeline=timeline,
-                events=events,
-            )
-            timings["build_investigation_context"] = perf_counter() - checkpoint
-            processing_timings = dict(timings)
-            processing_timings["total_page_execution"] = sum(timings.values())
-        except Exception as e:
-            st.error(f"Failed to process uploaded logs: {str(e)}")
-            return
+        checkpoint = perf_counter()
+        context = build_investigation_context(
+            customer=scenario.customer,
+            job_id=scenario.job_id,
+            outcome=scenario.expected_outcome,
+            expected_failure_signature=scenario.expected_failure_signature,
+            timeline=timeline,
+            events=events,
+        )
+        timings["build_investigation_context"] = perf_counter() - checkpoint
+        processing_timings = dict(timings)
+        processing_timings["total_page_execution"] = sum(timings.values())
 
     evidence = select_investigation_evidence(context)
-
-    show_developer_diagnostics = st.sidebar.checkbox(
-        "Show developer diagnostics",
-        value=False,
-    )
-    analysis_mode = "Simulated"
-    should_generate_live = False
-    if show_developer_diagnostics:
-        st.sidebar.subheader("Developer controls")
-        analysis_mode = st.sidebar.radio(
-            "Analysis mode",
-            ("Simulated", "Live OpenAI"),
-            index=0,
-        )
-        if analysis_mode == "Live OpenAI":
-            should_generate_live = st.sidebar.button("Generate AI Investigation", type="primary")
 
     if analysis_mode == "Live OpenAI" and should_generate_live:
         with st.spinner("Generating AI investigation..."):
@@ -711,11 +588,43 @@ def main() -> None:
         + analysis_timings["fallback_generation"]
     )
 
-    st.title("Recovery Decision Investigator")
-
     report_view = None
     if summary is not None:
         report_view = build_investigation_report_view(evidence, summary, scenario, timeline)
+
+    return {
+        "scenario": scenario,
+        "scenario_path": scenario_path,
+        "timeline": timeline,
+        "evidence": evidence,
+        "summary": summary,
+        "used_fallback": used_fallback,
+        "analysis_error": analysis_error,
+        "analysis_timings": analysis_timings,
+        "processing_timings": processing_timings,
+        "total_page_execution": total_page_execution,
+        "report_view": report_view,
+    }
+
+
+def render_investigation_report(
+    *,
+    state,
+    show_developer_diagnostics: bool,
+    analysis_mode: str,
+    should_generate_live: bool,
+    selected_entry: Optional[dict],
+) -> None:
+    scenario = state["scenario"]
+    scenario_path = state["scenario_path"]
+    timeline = state["timeline"]
+    evidence = state["evidence"]
+    summary = state["summary"]
+    analysis_error = state["analysis_error"]
+    analysis_timings = state["analysis_timings"]
+    processing_timings = state["processing_timings"]
+    total_page_execution = state["total_page_execution"]
+    report_view = state["report_view"]
 
     st.subheader("Incident Summary")
     incident_summary = report_view.incident_summary if report_view is not None else None
@@ -903,6 +812,157 @@ def main() -> None:
                     hide_index=True,
                 )
                 st.write(final_score_text(summary.confidence))
+
+
+def main() -> None:
+    st.set_page_config(page_title="Recovery Investigation Workspace", layout="wide")
+    st.markdown(incident_summary_styles(), unsafe_allow_html=True)
+    st.title("Recovery Decision Investigator")
+
+    scenario_entries = load_scenario_entries()
+    default_job_id = next(
+        (entry["job_id"] for entry in scenario_entries if entry.get("status") == "active"),
+        scenario_entries[0]["job_id"],
+    )
+    if "searched_job_id" not in st.session_state:
+        st.session_state["searched_job_id"] = default_job_id
+
+    if "demo_selected_scenario" not in st.session_state:
+        st.session_state["demo_selected_scenario"] = None
+    if "demo_report_view" not in st.session_state:
+        st.session_state["demo_report_view"] = None
+    if "uploaded_scenario" not in st.session_state:
+        st.session_state["uploaded_scenario"] = None
+    if "uploaded_files" not in st.session_state:
+        st.session_state["uploaded_files"] = []
+    if "upload_report_view" not in st.session_state:
+        st.session_state["upload_report_view"] = None
+
+    show_developer_diagnostics = st.sidebar.checkbox(
+        "Show developer diagnostics",
+        value=False,
+    )
+    analysis_mode = "Simulated"
+    should_generate_live = False
+    if show_developer_diagnostics:
+        st.sidebar.subheader("Developer controls")
+        analysis_mode = st.sidebar.radio(
+            "Analysis mode",
+            ("Simulated", "Live OpenAI"),
+            index=0,
+        )
+        if analysis_mode == "Live OpenAI":
+            should_generate_live = st.sidebar.button("Generate AI Investigation", type="primary")
+
+    tab_demo, tab_upload = st.tabs(["Demo Scenario", "Upload Your Logs"])
+
+    with tab_demo:
+        st.subheader("Find Recovery Job")
+        st.session_state["searched_job_id"] = st.text_input(
+            "Job ID",
+            value=st.session_state["searched_job_id"],
+            placeholder="search for job id or name",
+        ).strip()
+
+        selected_entry = find_job_entry(scenario_entries, st.session_state["searched_job_id"])
+        st.session_state["demo_selected_scenario"] = selected_entry
+
+        if selected_entry is None:
+            st.session_state["demo_report_view"] = None
+            st.error("No recovery job found for that Job ID.")
+        else:
+            demo_scenario_path, _ = resolve_tab_investigation_inputs(selected_entry, None)
+            try:
+                demo_state = build_investigation_state(
+                    scenario_path=demo_scenario_path,
+                    scenario=None,
+                    analysis_mode=analysis_mode,
+                    should_generate_live=should_generate_live,
+                )
+            except Exception as exc:
+                st.session_state["demo_report_view"] = None
+                st.error(f"Failed to load demo scenario: {exc}")
+            else:
+                st.session_state["demo_report_view"] = demo_state["report_view"]
+                render_investigation_report(
+                    state=demo_state,
+                    show_developer_diagnostics=show_developer_diagnostics,
+                    analysis_mode=analysis_mode,
+                    should_generate_live=should_generate_live,
+                    selected_entry=selected_entry,
+                )
+
+    with tab_upload:
+        st.warning(
+            "⚠️ **Do not upload confidential production logs, credentials, access tokens, personal data, or customer-identifying information.** "
+            "This public prototype is intended for sanitized test data only."
+        )
+
+        uploaded_files = st.file_uploader(
+            "Upload your logs (.log, .txt, .json)",
+            type=["log", "txt", "json"],
+            accept_multiple_files=True,
+            key="log_uploader",
+        )
+        st.session_state["uploaded_files"] = [file.name for file in uploaded_files] if uploaded_files else []
+
+        if uploaded_files:
+            # Process all files
+            merged_logs, file_results = process_multiple_uploads(uploaded_files)
+
+            # Show per-file summary
+            with st.expander("📋 File Processing Summary", expanded=True):
+                for filename, result in file_results.items():
+                    st.markdown(f"- {filename}: {result}")
+
+            # Check if any files succeeded
+            if not merged_logs:
+                st.error("❌ No events could be extracted from any uploaded file.")
+                st.session_state["uploaded_scenario"] = None
+                st.session_state["upload_report_view"] = None
+            else:
+                # Build synthetic scenario from merged logs
+                filenames = list(file_results.keys())
+                uploaded_scenario = build_uploaded_scenario(filenames, merged_logs)
+                st.session_state["uploaded_scenario"] = uploaded_scenario
+
+                # Show success with file count
+                total_events = len(merged_logs)
+                successful_files = sum(
+                    1 for r in file_results.values() if r.startswith("✅")
+                )
+                st.success(
+                    f"✅ Loaded {total_events} total events from {successful_files} file(s)"
+                )
+
+                _, upload_scenario = resolve_tab_investigation_inputs(
+                    st.session_state.get("demo_selected_scenario"),
+                    st.session_state.get("uploaded_scenario"),
+                )
+                try:
+                    upload_state = build_investigation_state(
+                        scenario_path=None,
+                        scenario=upload_scenario,
+                        analysis_mode=analysis_mode,
+                        should_generate_live=should_generate_live,
+                    )
+                except Exception as exc:
+                    st.session_state["upload_report_view"] = None
+                    st.error(f"Failed to process uploaded logs: {str(exc)}")
+                else:
+                    st.session_state["upload_report_view"] = upload_state["report_view"]
+                    render_investigation_report(
+                        state=upload_state,
+                        show_developer_diagnostics=show_developer_diagnostics,
+                        analysis_mode=analysis_mode,
+                        should_generate_live=should_generate_live,
+                        selected_entry=None,
+                    )
+        else:
+            # No uploaded files means upload tab returns to empty state.
+            st.session_state["uploaded_scenario"] = None
+            st.session_state["upload_report_view"] = None
+            st.info("📤 Select files to upload to begin investigation.")
 
 
 if __name__ == "__main__":
