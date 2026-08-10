@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 from time import perf_counter
@@ -31,6 +32,37 @@ from recovery_workspace.uploader import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCENARIOS_DIR = REPO_ROOT / "mock-data" / "scenarios"
+
+
+def _read_config_value(key: str) -> Optional[str]:
+    # Prefer Streamlit secrets in deployed environments, then fall back to env vars.
+    try:
+        if hasattr(st, "secrets") and key in st.secrets:
+            value = st.secrets.get(key)
+            if value is not None:
+                return str(value)
+    except Exception:
+        pass
+    return os.environ.get(key)
+
+
+def _read_config_flag(key: str, *, default: bool = False) -> bool:
+    raw_value = _read_config_value(key)
+    if raw_value is None:
+        return default
+    normalized = raw_value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def allow_developer_diagnostics_ui() -> bool:
+    """Expose diagnostics controls only in non-production when explicitly enabled."""
+    public_production = _read_config_flag("RDI_PUBLIC_PRODUCTION", default=False)
+    diagnostics_enabled = _read_config_flag("RDI_ENABLE_DEVELOPER_DIAGNOSTICS", default=False)
+    return diagnostics_enabled and not public_production
 
 
 def load_scenarios_index() -> list[dict]:
@@ -838,13 +870,16 @@ def main() -> None:
     if "upload_report_view" not in st.session_state:
         st.session_state["upload_report_view"] = None
 
-    show_developer_diagnostics = st.sidebar.checkbox(
-        "Show developer diagnostics",
-        value=False,
-    )
+    diagnostics_ui_allowed = allow_developer_diagnostics_ui()
+    show_developer_diagnostics = False
+    if diagnostics_ui_allowed:
+        show_developer_diagnostics = st.sidebar.checkbox(
+            "Show developer diagnostics",
+            value=False,
+        )
     analysis_mode = "Simulated"
     should_generate_live = False
-    if show_developer_diagnostics:
+    if diagnostics_ui_allowed and show_developer_diagnostics:
         st.sidebar.subheader("Developer controls")
         analysis_mode = st.sidebar.radio(
             "Analysis mode",

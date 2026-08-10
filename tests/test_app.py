@@ -2,6 +2,7 @@ from time import perf_counter
 
 from recovery_workspace.app import (
     active_scenario_path,
+    allow_developer_diagnostics_ui,
     resolve_tab_investigation_inputs,
     confidence_breakdown_rows,
     deterministic_mode_message,
@@ -98,6 +99,27 @@ def test_tab_inputs_upload_removal_keeps_demo_source():
 
     assert demo_path_with_no_upload == entry["path"]
     assert uploaded is None
+
+
+def test_developer_diagnostics_ui_disabled_by_default(monkeypatch):
+    monkeypatch.delenv("RDI_ENABLE_DEVELOPER_DIAGNOSTICS", raising=False)
+    monkeypatch.delenv("RDI_PUBLIC_PRODUCTION", raising=False)
+
+    assert allow_developer_diagnostics_ui() is False
+
+
+def test_developer_diagnostics_ui_enabled_for_dev_when_flag_set(monkeypatch):
+    monkeypatch.setenv("RDI_ENABLE_DEVELOPER_DIAGNOSTICS", "true")
+    monkeypatch.setenv("RDI_PUBLIC_PRODUCTION", "false")
+
+    assert allow_developer_diagnostics_ui() is True
+
+
+def test_developer_diagnostics_ui_hidden_in_public_production(monkeypatch):
+    monkeypatch.setenv("RDI_ENABLE_DEVELOPER_DIAGNOSTICS", "true")
+    monkeypatch.setenv("RDI_PUBLIC_PRODUCTION", "true")
+
+    assert allow_developer_diagnostics_ui() is False
 
 
 def test_simulated_mode_never_calls_openai(monkeypatch):
